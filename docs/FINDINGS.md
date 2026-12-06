@@ -97,6 +97,55 @@ slow, check `free -g` before blaming the sampler — and drop caches
 This is the same wall as everywhere else on this box: 31 GB of RAM is not enough to hold a
 25 GB text encoder, a 11.4 GB transformer and a page cache at once.
 
+## End-to-end pipeline numbers (LTX-2.5, 768x512, 121 frames, `--refine`)
+
+These are the numbers that actually size a production job, measured through the
+`p100` harness rather than a bare graph:
+
+| stage | time | note |
+|---|---|---|
+| encode a new prompt (25 GB bf16 encoder, `device=default` → GPU with dynamic-VRAM paging) | **456–599 s** | load-bound; varies with disk cache |
+| first render after an encode | **548 s** | includes reloading the transformer |
+| **marginal shot, model resident** | **240–248 s** | the real per-shot cost |
+| same job with RAM dirty (before the fix) | **1921 s** | 3.5x penalty |
+
+So a 3-minute piece of 36 five-second shots is **~2.5 hours of rendering, ~3 hours with the
+encode stage** — not the 19–25 hours you get by multiplying a dirty-cache number by 36.
+
+### The harness bug that produced those 1921 s runs
+
+`p100.py`'s own design note says *"encode once, save the conditioning, free all models, then
+sample"* — but `cmd_video`, `cmd_i2v` and `cmd_long` all called `ensure_cond()` and went
+straight to `submit()`. When the tag was missing, the 25 GB encoder stayed resident:
+
+- **VRAM:** the transformer then OOM'd against it, even at 384x256.
+- **RAM:** its page cache made the next render 3.5x slower.
+
+Fix applied: `ensure_cond()` returns whether it encoded, and the three call sites then call
+`free_models()` + `drop_caches()` — but only when an encode actually happened, so warm shots
+keep their 240 s with no added sleep. Cold render measured **548 s → 340 s** after the fix.
+
+**The general rule this encodes: a stage that loads a model must evict the previous one before
+the next stage starts. On a box this size that is not an optimisation, it is correctness.**
+
+## Prompting: LTX desaturates unless you argue with it
+
+Two renders, same model, same settings, same seed family:
+
+| prompt colour language | result |
+|---|---|
+| "cyberpunk street at night, neon kanji signs, rain" | **greyscale** — muted yellows and greys, no saturated neon |
+| "+ **saturated magenta and cyan neon**, high contrast" | **vivid** — "aggressively synthetic… vaporwave palette" |
+
+Naming the colours explicitly flips it. Do not assume "neon" implies saturation; state the hue
+and the intensity.
+
+What still does not land: **cel shading**. Even with `flat colour blocks, hard-edged shadow
+boundaries, bold black line art, no soft gradients`, the character comes out flat but the
+environment renders painterly with bloom. Expect to need a style LoRA for true cel look, and
+score the character and the background separately.
+
+
 
 
 ## Findings
