@@ -36,6 +36,19 @@ LTX-2.5 distilled 22B Q4_K_M, 384×256, 121 frames (5.0 s @ 24 fps), 8 steps, wa
 - The measurement traps: ComfyUI graph caching (a repeated identical graph returns in 2.0 s,
   which is a cache hit, not a render) and cold-vs-warm discipline.
 
+## The fastest path to a finished shot (measured end to end)
+
+| stage | cost |
+|---|---|
+| encode **every** prompt in the piece | **~10 min total** (one 25 GB load, all prompts batched) |
+| first render after encode, 768×512 `--refine` `--no-audio` | **296 s** |
+| each further shot with the model warm | ~200 s |
+| 36-shot, 3-minute piece | **~3 h** — not 25 h |
+
+Four rules produced that: batch the encoder (one load, not one per prompt); drop page caches
+*before* any load as well as after; free the previous stage's model before the next one starts;
+and pass `--no-audio` for music work.
+
 ## Read this first
 
 | document | what it covers |
