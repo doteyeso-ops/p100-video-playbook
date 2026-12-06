@@ -78,6 +78,26 @@ This is the practical answer to "can one P100 make real video": yes, at 768×512
 **240 s per 5-second shot** — roughly 48 s of GPU per second of finished video. A 3-minute
 piece of 36 shots is about **2.4 hours of GPU**, versus 43 minutes at the 384×256 base.
 
+### But those numbers assume free system RAM
+
+The same 768×512 job measured three times, changing only the state of the page cache:
+
+| condition | wall clock | peak VRAM |
+|---|---|---|
+| fresh restart, cold cache | 240.3 s | 15.4 GB |
+| page cache full (25 GB encoder + models still cached), 19/31 GB RAM used | **840.7 s** | **14.3 GB** |
+| same box, `echo 3 > drop_caches` first | **246.4 s** | 15.9 GB |
+
+**3.4× slowdown, reproducibly, from RAM pressure alone.** The tell is the *lower* peak VRAM:
+when RAM is tight ComfyUI's dynamic VRAM starts evicting weights to system RAM and streaming
+them back per op, so the card looks emptier while the job crawls. If a render is mysteriously
+slow, check `free -g` before blaming the sampler — and drop caches
+(`sync; echo 3 | sudo tee /proc/sys/vm/drop_caches`) before timing anything.
+
+This is the same wall as everywhere else on this box: 31 GB of RAM is not enough to hold a
+25 GB text encoder, a 11.4 GB transformer and a page cache at once.
+
+
 
 ## Findings
 
