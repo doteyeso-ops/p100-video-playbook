@@ -1,0 +1,178 @@
+# LTX-2.5 on one 16 GB Tesla P100 — measured playbook
+
+Everything here is measured on the box described below, with the raw numbers and the
+negative results kept in. If a claim is an inference rather than a measurement, it says so.
+
+## Hardware
+
+| part | detail |
+|---|---|
+| GPU | 1× Tesla P100 PCIe 16 GB, sm_60, no tensor cores, no bf16, no FP8 |
+| CPU | Xeon E5-1650 (6c/12t), `performance` governor, turbo on |
+| RAM | 31 GB DDR3-1600 ECC + 32 GB swap (8 GB `/swap.img` + 24 GB `/mnt/p100-data/swap2.img`) |
+| Disk | WD3200BPVT 5400 rpm: 86 MB/s sequential, ~4 MB/s at ~700 ms latency under mmap page faults |
+| OS | Linux, driver 580, CUDA 12 |
+| Network | no ethernet (`eno1: Link detected: no`), USB WiFi |
+
+The disk matters as much as the GPU. See the cold/warm split below.
+
+## Measurement protocol
+
+Three rules, each learned by getting it wrong first:
+
+1. **Warm vs cold is the whole story.** The 11.4 GB transformer is re-read from disk on
+   every fresh instance. A "cold" number is mostly load time.
+2. **ComfyUI caches identical graphs.** Re-submitting the same graph with the same seed
+   returned in **2.0 s** — that is a cache hit, not a render. Every repeat run must vary
+   the seed (`SEED=n`) or the number is meaningless.
+3. **Peak VRAM from 1 Hz sampling.** `nvidia-smi --query-gpu=memory.used` polled during the
+   run; the peak is what determines whether a config fits, not the steady state.
+
+Command shape used throughout (graph in `scripts/bench_ltx3.py`):
+384×256, 121 frames = 5.0 s @ 24 fps, 8 steps, `LTXVScheduler`, `CFGGuider` cfg 1.0,
+`euler`, conditioning loaded from disk so the 12B text encoder never loads.
+
+## Cold vs warm
+
+| condition | wall clock | peak VRAM |
+|---|---|---|
+| cold — first run after a restart | **490.6 s** | 16,257 MiB |
+| warm — same graph, model resident | **72.3 s** | 15,873 MiB |
+
+**Model load is ~418 s — about 85% of a cold render.** Generation itself is 72 s.
+If video "takes so long it's almost not worth it", that is mostly the disk, not the GPU.
+
+## Variant comparison (all warm, 8 steps, identical conditioning, seeds varied)
+
+| variant | run 1 | run 2 | peak VRAM |
+|---|---|---|---|
+| stock + `--force-fp16` (service default) | 72.3 s | 72.3 s | 15.9–16.3 GB |
+| stock + fp32 VAE | 74.3 s | 74.3 s | 15.86 GB |
+| `P100GemmAttention` + fp32 VAE | 72.3 s | 72.3 s | 15.88 GB |
+| `ltx_fp16_hook` + `--force-fp16` | 72.3 s | 72.3 s | 15.7 GB |
+| stock, no `--force-fp16` | 74.3 s | 68.2 s | 15.4–15.6 GB |
+| **`ltx_fp16_hook`, no `--force-fp16`** | **60.1 s** | **55.0 s** | 15.2–15.6 GB |
+
+Per-step cost at this config: ~9.0 s/step.
+
+## Resolution fits — and it costs time, not VRAM
+
+Same graph, same conditioning, 121 frames, 8 steps, warm:
+
+| resolution | pixels vs base | wall clock | peak VRAM |
+|---|---|---|---|
+| 384×256 | 1.0× | **72.3 s** | 15.9 GB |
+| 512×320 | 1.67× | **111.0 s** | 15.2 GB |
+| 640×384 | 2.5× | **152.7 s** | 15.5 GB |
+| 768×512 | **4.0×** | **240.3 s** | 15.4 GB |
+
+Two things worth knowing:
+
+1. **All four fit.** 768×512 — four times the pixels of the base graph — completes on a single
+   16 GB card with peak VRAM *flat* at ~15.4 GB. Peak memory is dominated by the weights, not
+   the attention buffers, across this whole range.
+2. **Cost is sublinear in pixels.** 4× the pixels costs 3.3× the time, not 4×. 768×512 is the
+   most efficient quality-per-second point measured: 240 s for a 5-second clip.
+
+This is the practical answer to "can one P100 make real video": yes, at 768×512, at about
+**240 s per 5-second shot** — roughly 48 s of GPU per second of finished video. A 3-minute
+piece of 36 shots is about **2.4 hours of GPU**, versus 43 minutes at the 384×256 base.
+
+
+## Findings
+
+### 1. Two ComfyUI services were bound to the same port
+
+`comfyui.service` and `comfyui-audio.service` were **both** configured for `--port 8188`.
+One held the socket, the other looped and re-spawned, and both allocated VRAM. The symptom
+that exposed it: an 8.6 GB text encoder reporting `12.90 GiB already in use` on an empty
+queue, and renders that OOM'd at random.
+
+Fix: give each instance its own port (`8189` for the audio one). Verify exactly one
+`main.py` per port before trusting any timing.
+
+### 2. `--force-fp16` silently disables the Pascal fp16 fast path
+
+KaneQuah's `ltx_fp16_hook` patches **fp32** `F.linear` calls with ≥256 rows inside
+`LTXAVModel.forward` into cuBLAS `COMPUTE_16F` GEMMs. With `--force-fp16` the weights are
+already fp16, so the hook's condition never matches and it does nothing:
+
+- hooked + `--force-fp16`: **72.3 / 72.3 s** — identical to stock, to the tenth of a second.
+- hooked, no `--force-fp16`: **60.1 / 55.0 s** vs stock 74.3 / 68.2 s — no overlap.
+
+That is roughly **1.2×** on this card. Not the 1.5–1.7× the project reports, which is
+measured at higher resolutions where the linears are a larger share.
+
+Caveat: fp16 accumulation changes rounding, so this is **near-lossless, not bit-identical**.
+The same seed produces a different but clean clip. Compare runs within the same mode.
+
+### 3. fp32 VAE is *not* faster here — negative result
+
+The TensorParallel project states bf16 is the slowest VAE choice on Pascal, and their
+1.8× single-card result bundles fp32 VAE with 16F attention and longer VAE tiles.
+Isolated at 384×256/121 frames, bf16→fp32 (exact upcast, metadata preserved) measured
+**74.3 s vs 72.3 s — 2.8% slower, twice, reproducibly.**
+
+At this resolution the VAE decode is too small a share of the render for the dtype to pay
+for itself. The project's number is not wrong; it just does not transfer down to 384×256.
+
+### 4. `P100GemmAttention` alone is break-even at this size
+
+72.3 s with the node vs 74.3 s fp32-VAE baseline: it recovers exactly the fp32-VAE penalty
+and nothing more (~2.7%). It is worth having, but it is not where the speed is at low
+resolution.
+
+### 5. The text encoder is the actual wall, and it is architectural — not just VRAM
+
+Three separate problems, in the order they were hit:
+
+**(a) It does not fit.** `LTX-2.5-gemma4-12b-te-Q4_K_M.gguf` is 8.6 GB on disk but
+**~12.9 GB resident**, and the encode step asks for **3.75 GB more** — 16.6 GB against
+15.89 GB usable. It OOMs even alone on the card with the transformer never loaded.
+
+**(b) That GGUF is architecturally wrong for this build.** Loading it via `CLIPLoaderGGUF`
+fails on `vision_model.pos_embedding`: the checkpoint has `[1120, 2, 7680]`, ComfyUI's
+`Gemma4_12B` expects `[1120, 2, 3840]`. It carries a vision tower this build does not model.
+
+**(c) The 12 GB `int8_convrot` encoder works on CPU but produces the wrong conditioning.**
+It encodes in 241 s on CPU (VRAM untouched), but feeding the result to the DiT fails with
+`Tensors must have same number of dimensions: got 4 and 3` — it lacks the projection that
+the `gemma4-12b-**with-proj**-ltx-2.5` file carries.
+
+**Working recipe (lossless):** run the `-with-proj-` bf16 encoder on the **CPU** through core
+`CLIPLoader` (`device="cpu"` — note `CLIPLoaderGGUF` exposes no device option), save the
+conditioning, then sample with only the DiT on the GPU. See `docs/TEXT-ENCODER.md`.
+
+This is why the surviving workflows on this box all used precomputed conditioning: the
+encoder was never re-runnable here, and the conditioning files were the fossil record of a
+single earlier encode.
+
+## Where this sits next to prior art
+
+[KaneQuah/ComfyUI-P100-TensorParallel](https://github.com/KaneQuah/ComfyUI-P100-TensorParallel)
+solves multi-card tensor parallelism, the cuBLAS 16F path, and multi-GPU VAE decode — with a
+verification harness better than most papers. Its one-card figures are for 704×1280
+two-stage on two cards' memory; a true single 16 GB card cannot hold that graph.
+
+What is not covered there and is covered here: the single-card ceiling, the text-encoder
+wall above, the cold/warm split on a slow disk, and the two negative results (`--force-fp16`
+defeating the hook, fp32 VAE costing time at low resolution).
+
+## Reproduce
+
+```bash
+# 0. exactly one instance per port
+systemctl list-units 'comfyui*' --state=running
+
+# 1. optional: the fp16 linear fast path (do NOT add --force-fp16)
+cd ~/ComfyUI
+.venv/bin/python custom_nodes/ComfyUI-P100-TensorParallel/tools/launch_comfyui.py \
+  /home/user/ComfyUI --listen 0.0.0.0 --port 8188 --preview-method none --disable-pinned-memory
+
+# 2. encode a prompt on CPU (VRAM stays free)
+CLIPLoader(type=ltxv, device=cpu, clip_name=gemma4-12b-with-proj-ltx-2.5-bf16.safetensors)
+  -> CLIPTextEncode (pos, neg) -> P100SaveConditioning
+
+# 3. sample with only the DiT resident
+python3 scripts/bench_ltx3.py 384 256 121 8 1.0 stock <cond_base>
+```
