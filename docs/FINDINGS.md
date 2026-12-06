@@ -128,6 +128,48 @@ keep their 240 s with no added sleep. Cold render measured **548 s → 340 s** a
 **The general rule this encodes: a stage that loads a model must evict the previous one before
 the next stage starts. On a box this size that is not an optimisation, it is correctness.**
 
+### Encode batching: the other half of the problem
+
+`p100 encode` frees the encoder after **every** prompt, so each prompt pays a fresh ~456–837 s
+load of the 25 GB encoder. Thirty-six shots is 4–6 hours of pure disk.
+
+`scripts/p100_batch_encode.py` submits **one graph** with a single `CLIPLoader` and N encode
+chains, so the encoder loads once:
+
+```
+python3 p100_batch_encode.py scenes.json      # [{"tag": "...", "prompt": "..."}, ...]
+```
+
+Measured: **2 prompts in 488 s total** (one load), against roughly 1000 s if run serially.
+The marginal cost after the load is a single forward pass, so the whole prompt set for a
+music video is one load plus seconds each — not one load per shot.
+
+Caches also need dropping **before** an encode, not only after: a dirty page cache pushed one
+encode from 456 s to **837 s**. `p100.py` now does both.
+
+### Dropping the audio branch: 14% free
+
+Every LTX-2.5 render builds an empty audio latent, loads the audio VAE, and concatenates it into
+the AV latent — which then rides through **both** sampling passes as extra attention tokens. For a
+music video the generated audio is discarded anyway.
+
+`p100 video --no-audio` removes the audio VAE, the empty audio latent and the AV concat, and
+decodes the sampler output directly. Because `LTXVSeparateAVLatent` sits in the normal decode
+path, the no-audio graph bypasses it too:
+
+| | with audio | `--no-audio` |
+|---|---|---|
+| 768x512, `--refine`, same seed | 344 s | **296 s** |
+| picture | 7/10 | 7/10 (unchanged) |
+| audio track | silent | absent — correct for a music video |
+
+Reference wiring when editing: base pass samples `5`, refine upsamples from `14`, decode reads
+`14` (no refine) or `25` (refine). Pointing the decoder at the pre-sampling latent is a silent
+quality bug — validate by checking every `latent_image`/`samples` reference resolves to a node
+that still exists, in all four audio×refine combinations.
+
+
+
 ## Prompting: LTX desaturates unless you argue with it
 
 Two renders, same model, same settings, same seed family:
