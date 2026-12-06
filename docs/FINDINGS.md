@@ -170,6 +170,41 @@ that still exists, in all four audio×refine combinations.
 
 
 
+## The anime wall: LTX-2.5's video VAE is photographic
+
+This is the most expensive finding in the repo, so it goes early. LTX-2.5 **cannot produce or
+preserve anime**, and the cause is not prompting or sampling.
+
+| attempt | result |
+|---|---|
+| 5 t2v shots, mundane scenes (door, lobby, checkpoint, clinic, debt wall), `1990s anime film still` on every prompt | **0/5 anime** — "live-action photograph", "a film set, Matrix or Fincher" |
+| t2v, neon + rain + night scenes | stylised — the only hits; a neon courier read as 90s OVA |
+| genuine cel-shaded still → i2v at strength 0.5 | **frame 1 already 1/10** — repainted before sampling |
+| same still → i2v at strength 0.30 | **frame 1 still 1/10**; stability improved 5/10 → 9/10 |
+
+**Strength cannot buy the drawing back.** At 0.30 the model is permitted to change only 30 % of
+the frame, yet frame zero is already photographic. What strength *does* buy is structural
+integrity: at 0.5 the railing warps and the skyline melts into a generic Manhattan; at 0.30 both
+hold.
+
+The mechanism is the **video VAE**. It was trained on photographs, so the latent round-trip
+repaints flat colour into gradient on the way in — before any denoising happens. Denoising can
+only preserve what the latent holds, and the latent never held line art.
+
+Consequences:
+- For photoreal cyberpunk, LTX is excellent and fast. Use it there.
+- For anime, use a model whose VAE is anime-native (AnimateDiff + SD1.5/SDXL anime checkpoint) or
+  animate stills with camera moves instead of diffusion.
+- Judge i2v only against a strict-cel input. A semi-painterly input will score badly and tell you
+  nothing about the model.
+
+Prompt-side notes that still apply to photoreal work: name colours explicitly (`saturated magenta
+and cyan`) because LTX otherwise desaturates to grey; atmosphere words (mist, fog, bloom) push
+painterly while hard light and clean silhouettes read cleaner; text and numerals garble, so never
+depend on a legible sign.
+
+
+
 ## Prompting: LTX desaturates unless you argue with it
 
 Two renders, same model, same settings, same seed family:
