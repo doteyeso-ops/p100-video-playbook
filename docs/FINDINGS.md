@@ -223,6 +223,18 @@ shots: **0.85–0.95, `--no-refine`**, and describe **motion only** in the promp
 reference detail that carries a face. And when a reference appears ignored, **probe the plumbing first**: the
 two-node LoadImage probe turned a "the model cannot hold identity" conclusion into a settings bug.
 
+**The camera prompt is what empties a 5-second frame — lock it off.** Same still, same strength, same 5 s:
+
+| motion prompt | frame 120 |
+|---|---|
+| `slow camera push in` | identity 7/10 but **scene 2/10** — closed to a face close-up, props and signage cropped out |
+| `the camera is locked off and completely still` | **identity 8/10, scene 9/10, framing 9/10** — every element still in shot |
+
+Movement belongs to the subject (breathing, hair, a blink); the camera stays put. A camera move costs you the frame,
+so keep any move to ~2 s. Shipping recipe at 512x512: `--seconds 5 --strength 0.90 --no-refine`, **349–370 s per
+shot** — about 12 shots in 70 minutes. `scripts/shotlist.py` renders an ordered list in one process so only the first
+shot pays the model load, and writes a manifest plus an ffmpeg concat list.
+
 ## Prompting: LTX desaturates unless you argue with it
 
 Two renders, same model, same settings, same seed family:
