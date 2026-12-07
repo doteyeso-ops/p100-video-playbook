@@ -205,6 +205,24 @@ depend on a legible sign.
 
 
 
+## i2v: `strength` is image adherence, not denoise
+
+Correction to an earlier reading in this document. A reference was staged md5-identical and verified arriving through
+a `LoadImage → SaveImage` probe, then run through `i2v` at several strengths:
+
+| setting | frame 0 | frame 24 | final |
+|---|---|---|---|
+| strength 0.30, `--refine` | identity **2/10** — a different woman in a different city | 2/10 | — |
+| **strength 0.90, `--no-refine`** | **identity 9/10, scene 9/10** | **8 / 8.5** | **7 / 8** |
+
+At 0.30 the model barely honoured the reference and invented a new subject at frame 0; at 0.90 the same reference
+held through a 49-frame pass, keeping a phone, an iced coffee, a yellow supercar and legible signage. So for identity
+shots: **0.85–0.95, `--no-refine`**, and describe **motion only** in the prompt — the image carries the scene.
+
+`--refine` is counterproductive for i2v because its first stage samples at **half resolution**, discarding the
+reference detail that carries a face. And when a reference appears ignored, **probe the plumbing first**: the
+two-node LoadImage probe turned a "the model cannot hold identity" conclusion into a settings bug.
+
 ## Prompting: LTX desaturates unless you argue with it
 
 Two renders, same model, same settings, same seed family:
