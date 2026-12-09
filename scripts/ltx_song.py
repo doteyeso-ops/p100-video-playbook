@@ -86,15 +86,19 @@ def build(tag, image, audio, w, h, frames, seed, prefix, fps,
     return g
 
 
-def build_t2v(tag, audio, w, h, frames, seed, prefix, fps, video_cfg, audio_cfg):
+def build_t2v(tag, audio, w, h, frames, seed, prefix, fps, video_cfg, audio_cfg,
+              guide=None, guide_strength=1.0):
     """Text -> person performing, conditioned on the supplied track.
 
     This is the shape slop.cc actually uses: the performer is GENERATED, not an
     animated still. Animating a still only ever nudges a mouth, because the model is
     pinned to the reference frame. With an empty video latent the model is free to
     build someone who is actually singing, and the audio latent tells it what.
+
+    guide: optional reference image pinned into the latent at frame 0 so the
+    generated performer matches a specific character (LTXVAddGuide).
     """
-    return {
+    g = {
         "1": {"class_type": "UnetLoaderGGUF",
               "inputs": {"unet_name": H.MODELS["transformer"]}},
         "2": {"class_type": "P100LoadConditioning", "inputs": {"filename": tag + "_pos"}},
@@ -137,6 +141,19 @@ def build_t2v(tag, audio, w, h, frames, seed, prefix, fps, video_cfg, audio_cfg)
                "inputs": {"audio": ["20", 0], "filename_prefix": prefix + "_av"}},
     }
 
+    if guide:
+        # pin the character at frame 0; the model generates forward from it
+        g["30"] = {"class_type": "LoadImage", "inputs": {"image": guide}}
+        g["31"] = {"class_type": "LTXVAddGuide",
+                   "inputs": {"positive": ["4", 0], "negative": ["4", 1],
+                              "vae": ["19", 0], "latent": ["5", 0],
+                              "image": ["30", 0], "frame_idx": 0,
+                              "strength": guide_strength}}
+        g["9"]["inputs"]["video_latent"] = ["31", 2]
+        g["13"]["inputs"]["positive"] = ["31", 0]
+        g["13"]["inputs"]["negative"] = ["31", 1]
+    return g
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -154,6 +171,9 @@ def main():
     ap.add_argument("--out", default="songtake")
     ap.add_argument("--ref-audio", action="store_true",
                     help="also run LTXVReferenceAudio (speaker identity transfer)")
+    ap.add_argument("--guide", default=None,
+                    help="character reference image (in ComfyUI/input), pinned at frame 0 to lock identity")
+    ap.add_argument("--guide-strength", type=float, default=1.0)
     ap.add_argument("--identity-scale", type=float, default=3.0)
     ap.add_argument("--video-cfg", type=float, default=1.0)
     ap.add_argument("--audio-cfg", type=float, default=1.0)
@@ -188,8 +208,10 @@ def main():
     print(f"[song-{mode}] audio={base}  ref_audio={a.ref_audio}  seed={seed}")
 
     if t2v:
+        if a.guide and not os.path.exists(os.path.join(IN_DIR, a.guide)):
+            sys.exit(f"guide image not in {IN_DIR}: {a.guide}")
         g = build_t2v(a.tag, base, a.w, a.h, frames, seed, a.out, a.fps,
-                      a.video_cfg, a.audio_cfg)
+                      a.video_cfg, a.audio_cfg, a.guide, a.guide_strength)
     else:
         g = build(a.tag, a.image, base, a.w, a.h, frames, seed, a.out, a.fps,
                   a.strength, a.ref_audio, a.identity_scale, a.video_cfg, a.audio_cfg)
