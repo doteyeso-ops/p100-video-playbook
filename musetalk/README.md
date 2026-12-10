@@ -115,3 +115,34 @@ MuseTalk                -> the mouth actually follows the words
 
 Verified on a caricature. Works on real faces too, but there Wav2Lip also works,
 so MuseTalk costs nothing to use everywhere.
+
+## Measured ceiling on this hardware (2026-12-09)
+
+Every ready audio-driven video model in the ComfyUI/Wan ecosystem is **14B**:
+
+| model | params | measured / expected |
+|---|---|---|
+| Wan 2.2 S2V (fp8) | 14B | **1725 s for 3 s** (measured) |
+| Wan 2.2 S2V (Q4_K_M GGUF) | 14B | ~same pace — quant was not the bottleneck |
+| FantasyTalking / InfiniteTalk / SkyReelsV3 TalkingAvatar | 14B | same class |
+
+The Q4 GGUF used ~1.4 GB less VRAM and ran at the same speed as fp8. That
+disproves the fp8-dequant theory: the limit is P100 **compute** on a 14B model,
+not the weight format and not VRAM.
+
+Small models are dubbing tools, and they fail on stylised characters:
+
+| model | size | verdict on the cartoon |
+|---|---|---|
+| Wav2Lip | small | silent no-op (S3FD finds no face) |
+| MuseTalk 1.5 | 256px | works, but 256px paste-back is soft on a 512px cartoon |
+| SadTalker | 2023 | 2–4/10 |
+
+EchoShot is 1.3B but **not audio-driven** (no audio nodes, no wav2vec refs) — it does
+not solve this. LivePortrait is video-driven; audio-driven is an unshipped research
+extension and the community fork is gone.
+
+**Conclusion:** the P100 can run LTX-class generation (4 s in ~200 s, 8/10
+articulation) but cannot run any audio-driven 14B model at usable speed. Word-accurate
+lip-sync on a 16 GB Pascal card is not reachable. Options are a 24 GB card, or formats
+where sync does not carry the shot.

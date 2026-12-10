@@ -25,6 +25,7 @@ import uuid
 HOST = os.environ.get("P100_COMFY", "http://127.0.0.1:8188")
 IN_DIR = "/home/user/ComfyUI/input"
 S2V = "wan2.2_s2v_14B_fp8_scaled.safetensors"
+GGUF = "Wan2.2-S2V-14B-Q4_K_M.gguf"
 CLIP = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 VAE = "wan_2.1_vae.safetensors"
 AENC = "wav2vec2_large_english_fp16.safetensors"
@@ -39,10 +40,12 @@ def api(path, payload=None, timeout=120):
 
 
 def build(image, audio, w, h, frames, seed, prefix, prompt, neg,
-          steps, cfg, shift, audio_scale, fps):
+          steps, cfg, shift, audio_scale, fps, gguf=False):
     return {
-        "1": {"class_type": "UNETLoader",
-              "inputs": {"unet_name": S2V, "weight_dtype": "default"}},
+        "1": ({"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": GGUF}}
+              if gguf else
+              {"class_type": "UNETLoader",
+               "inputs": {"unet_name": S2V, "weight_dtype": "default"}}),
         "2": {"class_type": "CLIPLoader",
               "inputs": {"clip_name": CLIP, "type": "wan", "device": "cpu"}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
@@ -97,6 +100,8 @@ def main():
     ap.add_argument("--shift", type=float, default=8.0)
     ap.add_argument("--audio-scale", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--gguf", action="store_true",
+                    help="use the Q4_K_M GGUF (native on Pascal; no fp8 dequant tax)")
     ap.add_argument("--out", default="s2v")
     a = ap.parse_args()
 
@@ -113,10 +118,10 @@ def main():
 
     print(f"[s2v] {a.image} {a.w}x{a.h} {frames}f @{a.fps}fps  audio={base}")
     print(f"[s2v] steps={a.steps} cfg={a.cfg} shift={a.shift} seed={seed}")
-    print("[s2v] model is larger than VRAM; expecting offload and slow sampling")
+    print(f"[s2v] loader={'GGUF Q4_K_M (native Pascal)' if a.gguf else 'fp8 safetensors (dequant tax on sm_60)'}")
 
     wf = build(a.image, base, a.w, a.h, frames, seed, a.out, a.prompt,
-               a.negative, a.steps, a.cfg, a.shift, a.audio_scale, a.fps)
+               a.negative, a.steps, a.cfg, a.shift, a.audio_scale, a.fps, a.gguf)
     try:
         r = api("/prompt", {"prompt": wf, "client_id": str(uuid.uuid4())})
     except urllib.error.HTTPError as e:
