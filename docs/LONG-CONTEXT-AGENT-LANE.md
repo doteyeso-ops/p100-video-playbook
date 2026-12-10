@@ -71,3 +71,40 @@ gated (401); bartowski's mirror is the usable copy.
 
 All three want 13-16 GB, so exactly one runs at a time. Only `p100-coder-abl` is
 enabled at boot; enabling more than one will collide on VRAM.
+
+## CORRECTION (2026-12-10): the context claims were wrong
+
+**Hermes-4-14B is 40,960 tokens, not 128K.** llama-server says so explicitly:
+
+```
+n_ctx_seq (131072) > n_ctx_train (40960) -- possible training context overflow
+the slot context (131072) exceeds the training context of the model (40960) - capping
+n_ctx_slot = 40960
+```
+
+`-c 131072` is silently capped to the model's training context. The earlier ladder
+test passed only because it checked `/health`, which returns 200 whether or not the
+requested context was honoured. The 44.8 t/s figure is real but it is **40K**, not
+128K.
+
+**Qwen3-VL-8B remains unverified.** One load produced no capping warning when given
+`-c 131072` (suggesting its training context is genuinely large), but the server was
+not alive long enough to confirm `n_ctx` via `/props`. Treat the 128K 8B claim as
+**unproven**.
+
+Lesson: verify context with `/props` → `n_ctx`, never `/health`. A server that
+silently caps will pass any health check.
+
+## Benchmark status: not run
+
+`scripts/bench_agent.py` is written and staged at `/home/user/bench/`. It tests
+retrieval from a ~52K-token corpus with an unguessable needle at 99.7%, plus
+tool-calling under the same load. It has **not produced results** — the first run
+died on the 40K cap before testing anything.
+
+To run it against a lane that genuinely has the context:
+1. confirm `/props` n_ctx > 55,000 first
+2. then `python3 /home/user/bench/bench_agent.py --port <port> --label "<name>"`
+
+To actually reach 128K on these GGUFs, YaRN rope scaling is required
+(`--yarn-ext-factor`, `--rope-scale`); raising `-c` alone does nothing.
