@@ -41,3 +41,33 @@ sudo -S -p '' systemctl start p100-agent-long     # :8119
 ```
 
 Only `p100-coder-abl` is enabled at boot. Enabling both would collide on VRAM.
+
+## Model survey (2026-12-10) — what fits 16 GB with real context
+
+| model | Q4 size | max ctx (measured) | KV | VRAM | decode | agentic |
+|---|---|---|---|---|---|---|
+| Qwen3-30B-A3B abliterated | 12.4 GB | 32K | f16 | 16,137 MiB | **87.3 t/s** | general |
+| Qwen3-VL-8B | 4.8 GB | **128K** | q8_0 | 15,001 MiB | 66.5 t/s | general + vision |
+| **Hermes-4-14B** | **9.0 GB** | **128K** | **q4_0** | **14,485 MiB** | **44.8 t/s** | **tool-use trained** |
+
+Hermes-4-14B also verified to emit real `tool_calls` (returned
+`get_weather({"city":"Dallas"})` against a supplied schema) rather than describing
+the call in prose — which is the failure mode that quietly breaks agent loops.
+
+q4_0 KV is what makes 128K fit on a 14B. f16 failed at 128K even on the 8B.
+
+Rejected for this card: Hermes-4-70B and Hermes-4.3-36B (40 GB+, no quant fits),
+DeepHermes-3-Mistral-24B and Devstral (24B, no room left for context), GLM-4-9B
+(no standard K-quants in the repos found). `NousResearch/Hermes-4-14B-GGUF` is
+gated (401); bartowski's mirror is the usable copy.
+
+## Lanes
+
+| service | port | model | ctx | speed |
+|---|---|---|---|---|
+| `p100-coder-abl` (boot default) | 8118 | Qwen3-30B-A3B | 32K | 87 t/s |
+| `p100-agent-long` | 8119 | Qwen3-VL-8B | 128K | 66 t/s |
+| `p100-hermes4` | 8126 | Hermes-4-14B | 128K | 45 t/s |
+
+All three want 13-16 GB, so exactly one runs at a time. Only `p100-coder-abl` is
+enabled at boot; enabling more than one will collide on VRAM.
